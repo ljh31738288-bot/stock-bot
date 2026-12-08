@@ -48,7 +48,6 @@ def scan_stocks():
     if not rows:
         return {"error": "종목 리스트를 불러오지 못했습니다."}
 
-    # 야후 파이낸스용 티커 매핑 (예: 005930.KS, 247540.KQ)
     ticker_map = {}
     for r in rows:
         suffix = ".KS" if r["Market"] == "KOSPI" else ".KQ"
@@ -57,27 +56,32 @@ def scan_stocks():
 
     tickers = list(ticker_map.keys())
 
-    # 200개 종목 일봉 데이터를 야후 파이낸스에서 한 번에 일괄 다운로드
     try:
+        # group_by 없이 기본 형태로 받으면 data['Close'][ticker]로 직관적으로 접근 가능
         data = yf.download(
             tickers=tickers,
             period="2mo",
             interval="1d",
-            group_by="ticker",
             threads=True,
             progress=False
         )
     except Exception as e:
-        return {"error": f"야후 파이낸스 다운로드 실패: {str(e)}"}
+        return {"error": f"야후 다운로드 에러: {str(e)}"}
+
+    if data is None or data.empty:
+        return {"error": "야후 파이낸스에서 빈 데이터를 반환했습니다. (Rate Limit 가능성)"}
 
     result_list = []
     success_count = 0
+    sample_error = None
 
     for ticker, info in ticker_map.items():
         try:
-            if ticker not in data.columns.get_level_values(0):
-                continue
-            df = data[ticker].dropna(subset=['High', 'Low', 'Close'])
+            high_s = data['High'][ticker]
+            low_s = data['Low'][ticker]
+            close_s = data['Close'][ticker]
+
+            df = pd.DataFrame({'High': high_s, 'Low': low_s, 'Close': close_s}).dropna()
             if len(df) < 16:
                 continue
 
@@ -103,12 +107,18 @@ def scan_stocks():
                     "현재가": f"{latest_close:,}원",
                     "스토캐스틱_K": latest_k
                 })
-        except Exception:
+        except Exception as e:
+            if sample_error is None:
+                sample_error = f"{ticker}: {str(e)}"
             continue
 
-    return {
+    response = {
         "기준시간": now_kst.strftime('%Y-%m-%d %H:%M'),
         "정상조회종목수": success_count,
         "발견종목수": len(result_list),
         "종목목록": result_list
     }
+    if success_count == 0 and sample_error:
+        response["디버그_에러"] = sample_error
+
+    return response
