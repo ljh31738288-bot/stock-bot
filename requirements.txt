@@ -3,3 +3,4 @@ uvicorn
 finance-datareader
 yfinance
 pandas
+requests
