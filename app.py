@@ -1,10 +1,9 @@
 from fastapi import FastAPI
 import FinanceDataReader as fdr
-import yfinance as yf
 import requests
 import pandas as pd
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
 
@@ -14,24 +13,14 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 }
 
-def get_top_stocks():
-    # 1순위: FinanceDataReader KRX 거래대금 상위 300개
-    try:
-        df_krx = fdr.StockListing('KRX')
-        top_stocks = df_krx.sort_values(by='Amount', ascending=False).head(300)
-        return [
-            {"Code": str(row['Code']).zfill(6), "Name": row['Name'], "Market": row['Market']}
-            for _, row in top_stocks.iterrows()
-        ]
-    except Exception:
-        pass
-
-    # 2순위 (KRX 해외 IP 차단 대비): 네이버 금융 시가총액 상위 API (코스피 150 + 코스닥 150)
+def get_top_stocks(limit=200):
+    # 1순위: 네이버 금융 시가총액 상위 API (KRX보다 해외 서버에서 훨씬 빠름)
     stocks = []
+    half = limit // 2
     for market_code, market_name in [("KOSPI", "KOSPI"), ("KOSDAQ", "KOSDAQ")]:
         try:
-            url = f"https://naver.com{market_code}?page=1&pageSize=150"
-            res = requests.get(url, headers=HEADERS, timeout=5).json()
+            url = f"https://naver.com{market_code}?page=1&pageSize={half}"
+            res = requests.get(url, headers=HEADERS, timeout=3).json()
             for item in res.get('stocks', []):
                 stocks.append({
                     "Code": item['itemCode'],
@@ -40,13 +29,26 @@ def get_top_stocks():
                 })
         except Exception:
             continue
-    return stocks
+            
+    if stocks:
+        return stocks
 
-def fetch_price_df(code, market, start_date):
-    # 1순위: 네이버 금융 차트 XML 직접 호출 (가장 빠르고 해외 서버 차단 없음)
+    # 2순위: FinanceDataReader KRX
+    try:
+        df_krx = fdr.StockListing('KRX')
+        top_stocks = df_krx.sort_values(by='Amount', ascending=False).head(limit)
+        return [
+            {"Code": str(row['Code']).zfill(6), "Name": row['Name'], "Market": row['Market']}
+            for _, row in top_stocks.iterrows()
+        ]
+    except Exception:
+        return []
+
+def fetch_price_df(code):
+    # 네이버 금융 차트 XML 단일 고속 호출 (타임아웃 2초)
     try:
         url = f"https://naver.com{code}&timeframe=day&count=30&requestType=0"
-        res = requests.get(url, headers=HEADERS, timeout=5)
+        res = requests.get(url, headers=HEADERS, timeout=2)
         root = ET.fromstring(res.text)
         items = root.findall('.//item')
         if len(items) >= 16:
@@ -57,33 +59,14 @@ def fetch_price_df(code, market, start_date):
             return pd.DataFrame(rows)
     except Exception:
         pass
-
-    # 2순위: FinanceDataReader (NAVER 소스 명시)
-    try:
-        df = fdr.DataReader(f"NAVER:{code}", start_date)
-        if df is not None and len(df) >= 16:
-            return df[['High', 'Low', 'Close']]
-    except Exception:
-        pass
-
-    # 3순위: 야후 파이낸스 (Ticker 객체로 스레드 충돌 방지)
-    try:
-        suffix = ".KS" if market == "KOSPI" else ".KQ"
-        ticker = yf.Ticker(f"{code}{suffix}")
-        df_yf = ticker.history(period="2mo", interval="1d")
-        if df_yf is not None and len(df_yf) >= 16:
-            return df_yf[['High', 'Low', 'Close']]
-    except Exception:
-        pass
-
     return None
 
-def analyze_stock(row, start_date):
+def analyze_stock(row):
     code = row['Code']
     name = row['Name']
     market = row['Market']
     try:
-        df = fetch_price_df(code, market, start_date)
+        df = fetch_price_df(code)
         if df is None or len(df) < 16:
             return ("FAIL", None)
 
@@ -115,18 +98,16 @@ def analyze_stock(row, start_date):
 @app.get("/scan")
 def scan_stocks():
     now_kst = datetime.now(ZoneInfo("Asia/Seoul"))
-    rows = get_top_stocks()
+    rows = get_top_stocks(limit=200)
     
     if not rows:
         return {"error": "종목 리스트를 불러오지 못했습니다."}
 
-    start_date = (now_kst - timedelta(days=45)).strftime('%Y-%m-%d')
-
     result_list = []
     success_count = 0
 
-    with ThreadPoolExecutor(max_workers=6) as executor:
-        futures = [executor.submit(analyze_stock, row, start_date) for row in rows]
+    with ThreadPoolExecutor(max_workers=15) as executor:
+        futures = [executor.submit(analyze_stock, row) for row in rows]
         for future in futures:
             status, res = future.result()
             if status == "OK":
