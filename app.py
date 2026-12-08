@@ -5,8 +5,8 @@ import requests
 import pandas as pd
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor
-import pytz
 
 app = FastAPI()
 
@@ -14,8 +14,36 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 }
 
+def get_top_stocks():
+    # 1순위: FinanceDataReader KRX 거래대금 상위 300개
+    try:
+        df_krx = fdr.StockListing('KRX')
+        top_stocks = df_krx.sort_values(by='Amount', ascending=False).head(300)
+        return [
+            {"Code": str(row['Code']).zfill(6), "Name": row['Name'], "Market": row['Market']}
+            for _, row in top_stocks.iterrows()
+        ]
+    except Exception:
+        pass
+
+    # 2순위 (KRX 해외 IP 차단 대비): 네이버 금융 시가총액 상위 API (코스피 150 + 코스닥 150)
+    stocks = []
+    for market_code, market_name in [("KOSPI", "KOSPI"), ("KOSDAQ", "KOSDAQ")]:
+        try:
+            url = f"https://naver.com{market_code}?page=1&pageSize=150"
+            res = requests.get(url, headers=HEADERS, timeout=5).json()
+            for item in res.get('stocks', []):
+                stocks.append({
+                    "Code": item['itemCode'],
+                    "Name": item['stockName'],
+                    "Market": market_name
+                })
+        except Exception:
+            continue
+    return stocks
+
 def fetch_price_df(code, market, start_date):
-    # 1순위: 네이버 금융 차트 XML 직접 호출 (가장 빠르고 안정적)
+    # 1순위: 네이버 금융 차트 XML 직접 호출 (가장 빠르고 해외 서버 차단 없음)
     try:
         url = f"https://naver.com{code}&timeframe=day&count=30&requestType=0"
         res = requests.get(url, headers=HEADERS, timeout=5)
@@ -38,7 +66,7 @@ def fetch_price_df(code, market, start_date):
     except Exception:
         pass
 
-    # 3순위: 야후 파이낸스 (Ticker 객체 사용으로 스레드 충돌 방지)
+    # 3순위: 야후 파이낸스 (Ticker 객체로 스레드 충돌 방지)
     try:
         suffix = ".KS" if market == "KOSPI" else ".KQ"
         ticker = yf.Ticker(f"{code}{suffix}")
@@ -51,7 +79,7 @@ def fetch_price_df(code, market, start_date):
     return None
 
 def analyze_stock(row, start_date):
-    code = str(row['Code']).zfill(6)
+    code = row['Code']
     name = row['Name']
     market = row['Market']
     try:
@@ -62,7 +90,6 @@ def analyze_stock(row, start_date):
         low_min = df['Low'].rolling(window=14).min()
         high_max = df['High'].rolling(window=14).max()
         
-        # 0으로 나누기 방지
         denom = high_max - low_min
         fast_k = ((df['Close'] - low_min) / denom.replace(0, float('nan'))) * 100
         slow_k = fast_k.rolling(window=3).mean()
@@ -87,23 +114,17 @@ def analyze_stock(row, start_date):
 
 @app.get("/scan")
 def scan_stocks():
-    kst = pytz.timezone('Asia/Seoul')
-    now_kst = datetime.now(kst)
+    now_kst = datetime.now(ZoneInfo("Asia/Seoul"))
+    rows = get_top_stocks()
     
-    # KRX 전체 목록 조회 실패 대비 예외 처리
-    try:
-        df_krx = fdr.StockListing('KRX')
-        top_stocks = df_krx.sort_values(by='Amount', ascending=False).head(300)
-        rows = [row for _, row in top_stocks.iterrows()]
-    except Exception as e:
-        return {"error": f"KRX 종목 리스트 조회 실패: {str(e)}"}
+    if not rows:
+        return {"error": "종목 리스트를 불러오지 못했습니다."}
 
     start_date = (now_kst - timedelta(days=45)).strftime('%Y-%m-%d')
 
     result_list = []
     success_count = 0
 
-    # 해외 IP 차단 방지를 위해 max_workers를 5~8 수준으로 낮춤
     with ThreadPoolExecutor(max_workers=6) as executor:
         futures = [executor.submit(analyze_stock, row, start_date) for row in rows]
         for future in futures:
