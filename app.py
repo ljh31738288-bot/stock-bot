@@ -8,12 +8,12 @@ from zoneinfo import ZoneInfo
 
 app = FastAPI()
 
-# ★ 본인의 관심/보유 종목 리스트 (기존에 쓰시던 종목으로 수정해 주세요)
+# ★ 나만의 보유/관심 종목 리스트 (BuyPrice에 매수가 입력, 미보유 관심종목은 0)
 WATCHLIST = [
-    {"Code": "103140", "Name": "풍산", "Market": "KOSPI"},
-    {"Code": "079550", "Name": "LIG디펜스에어로스페이스", "Market": "KOSPI"},
-    {"Code": "090360", "Name": "로보스타", "Market": "KOSDAQ"},
-    {"Code": "007660", "Name": "이수페타시스", "Market": "KOSPI"},
+    {"Code": "079550", "Name": "LIG디펜스", "Market": "KOSPI", "BuyPrice": 0},
+    {"Code": "103140", "Name": "풍산", "Market": "KOSPI", "BuyPrice": 55000},
+    {"Code": "090360", "Name": "로보스타", "Market": "KOSDAQ", "BuyPrice": 0},
+    {"Code": "007660", "Name": "이수페타시스", "Market": "KOSPI", "BuyPrice": 0},
 ]
 
 HEADERS = {
@@ -58,7 +58,6 @@ def calc_stochastic(df):
     return slow_k, slow_d
 
 def get_supply_demand(code):
-    """2순위: 포착된 소수 종목에 한해 최근 3일 외국인·기관 순매수 조회"""
     try:
         url = f"https://naver.com{code}/integration"
         res = requests.get(url, headers=HEADERS, timeout=3).json()
@@ -94,9 +93,10 @@ def scan_stocks():
     if not rows:
         return {"error": "종목 리스트를 불러오지 못했습니다."}
 
-    # 지수 티커(^KS11, ^KQ11) + 상위 200개 + 관심종목 통합
     index_tickers = ["^KS11", "^KQ11"]
     ticker_map = {}
+    watchlist_dict = {w["Code"]: w for w in WATCHLIST}
+
     for r in rows + WATCHLIST:
         suffix = ".KS" if r["Market"] == "KOSPI" else ".KQ"
         ticker = f"{r['Code']}{suffix}"
@@ -105,7 +105,6 @@ def scan_stocks():
     all_tickers = index_tickers + list(ticker_map.keys())
 
     try:
-        # 주봉(1wk) 계산을 위해 6개월(6mo) 일봉 다운로드 후 주봉 리샘플링 (속도 최적화)
         data = yf.download(
             tickers=all_tickers,
             period="6mo",
@@ -119,7 +118,6 @@ def scan_stocks():
     if data is None or data.empty:
         return {"error": "야후 파이낸스에서 빈 데이터를 반환했습니다."}
 
-    # 1순위: 시장 지수(코스피/코스닥) 신호등 판별
     market_status = {}
     above_ma20_count = 0
     for idx_code, idx_name in [("^KS11", "코스피"), ("^KQ11", "코스닥")]:
@@ -145,7 +143,6 @@ def scan_stocks():
 
     scan_results = []
     watchlist_results = []
-    watchlist_codes = {w["Code"] for w in WATCHLIST}
     top_codes = {r["Code"] for r in rows}
     success_count = 0
 
@@ -161,7 +158,6 @@ def scan_stocks():
             if len(df) < 30:
                 continue
 
-            # 일봉 지표
             slow_k, slow_d = calc_stochastic(df)
             ma20 = df['Close'].rolling(window=20).mean()
             vol_ma5 = df['Volume'].rolling(window=5).mean()
@@ -180,7 +176,6 @@ def scan_stocks():
             ma20_gap = round(((curr_close - curr_ma20) / curr_ma20) * 100, 2)
             vol_ratio = round((float(df['Volume'].iloc[-1]) / float(vol_ma5.iloc[-2])) * 100, 1) if df['Volume'].iloc[-2] > 0 else 0
 
-            # 3순위: 일봉 데이터를 주봉(W-FRI)으로 리샘플링하여 중기 추세 검증
             df_weekly = df.resample('W-FRI').agg({
                 'High': 'max',
                 'Low': 'min',
@@ -199,8 +194,21 @@ def scan_stocks():
                         weekly_aligned = True
                         weekly_note = "10주선위/주봉상승"
 
-            # 관심종목 리포트
-            if info["Code"] in watchlist_codes:
+            # 관심·보유종목 리포트 (매수가 대비 수익률 계산 포함)
+            if info["Code"] in watchlist_dict:
+                w_item = watchlist_dict[info["Code"]]
+                buy_price = w_item.get("BuyPrice", 0)
+                
+                profit_str = "관심종목(미보유)"
+                if buy_price > 0:
+                    profit_pct = round(((curr_close - buy_price) / buy_price) * 100, 2)
+                    if profit_pct >= 15.0:
+                        profit_str = f"💰수익 {profit_pct:+}% (매수가 {buy_price:,}원 | 익절권)"
+                    elif profit_pct <= -5.0:
+                        profit_str = f"🚨손실 {profit_pct:+}% (매수가 {buy_price:,}원 | 손절주의)"
+                    else:
+                        profit_str = f"보유 {profit_pct:+}% (매수가 {buy_price:,}원)"
+
                 status_tag = "관망"
                 if curr_k <= 30 and curr_k > curr_d:
                     status_tag = "🔥저점반등"
@@ -210,6 +218,7 @@ def scan_stocks():
                 watchlist_results.append({
                     "종목명": info["Name"],
                     "현재가": f"{curr_close:,}원 ({change_pct:+}%)",
+                    "보유수익현황": profit_str,
                     "스토캐스틱": f"K:{curr_k}/D:{curr_d}",
                     "20일선이격": f"{ma20_gap:+}%",
                     "상태": status_tag
@@ -218,13 +227,11 @@ def scan_stocks():
             # 시장 스캔 정밀 필터
             if info["Code"] in top_codes:
                 success_count += 1
-                
                 cond_stoch_zone = (20 <= curr_k <= 35)
                 cond_momentum = (curr_k > curr_d) or (curr_k > prev_k)
                 cond_trend = (ma20_gap >= -3.0)
 
                 if cond_stoch_zone and cond_momentum and cond_trend:
-                    # 2순위: 포착된 소수 종목만 수급 조회
                     supply_info = get_supply_demand(info["Code"])
                     grade = "⭐A급(주봉일치)" if weekly_aligned else "📌B급(단기반등)"
                     signal_type = "골든크로스" if curr_k > curr_d else "상승전환"
@@ -244,21 +251,10 @@ def scan_stocks():
         except Exception:
             continue
 
-    # A급 종목이 위로 오도록 정렬
     scan_results.sort(key=lambda x: x["등급"])
-
-    # 1순위: 포착 종목 이름만 뽑은 깔끔한 뉴스 검색용 키워드
     search_keywords = " ".join([item["종목명"] for item in scan_results]) if scan_results else "코스피 코스닥 마감시황"
 
     return {
         "기준시간": now_kst.strftime('%Y-%m-%d %H:%M'),
         "시장환경": {
             "종합판단": regime,
-            "지수현황": market_status
-        },
-        "정상조회종목수": success_count,
-        "발견종목수": len(scan_results),
-        "뉴스검색어": search_keywords,
-        "포착종목목록": scan_results,
-        "내관심종목현황": watchlist_results
-    }
