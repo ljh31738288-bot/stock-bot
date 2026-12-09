@@ -10,10 +10,10 @@ app = FastAPI()
 
 # ★ 나만의 보유/관심 종목 리스트 (BuyPrice에 매수가 입력, 미보유 관심종목은 0)
 WATCHLIST = [
-    {"Code": "079550", "Name": "LIG디펜스", "Market": "KOSPI", "BuyPrice": 0},
-    {"Code": "103140", "Name": "풍산", "Market": "KOSPI", "BuyPrice": 55000},
-    {"Code": "090360", "Name": "로보스타", "Market": "KOSDAQ", "BuyPrice": 0},
-    {"Code": "007660", "Name": "이수페타시스", "Market": "KOSPI", "BuyPrice": 0},
+    {"Code": "079550", "Name": "LIG디펜스", "Market": "KOSPI", "BuyPrice": 930000},
+    {"Code": "103140", "Name": "풍산", "Market": "KOSPI", "BuyPrice": 145000},
+    {"Code": "090360", "Name": "로보스타", "Market": "KOSDAQ", "BuyPrice": 107000},
+    {"Code": "007660", "Name": "이수페타시스", "Market": "KOSPI", "BuyPrice": 94000},
 ]
 
 HEADERS = {
