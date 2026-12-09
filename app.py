@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 app = FastAPI()
 
-# ★ 나만의 보유/관심 종목 리스트 (BuyPrice에 매수가 입력, 미보유 관심종목은 0)
+# ★ 나만의 보유/관심 종목 리스트 (풍산 BuyPrice에 본인 매수단가 입력!)
 WATCHLIST = [
     {"Code": "079550", "Name": "LIG디펜스", "Market": "KOSPI", "BuyPrice": 930000},
     {"Code": "103140", "Name": "풍산", "Market": "KOSPI", "BuyPrice": 145000},
@@ -258,3 +258,4 @@ def scan_stocks():
         "기준시간": now_kst.strftime('%Y-%m-%d %H:%M'),
         "시장환경": {
             "종합판단": regime,
+            "지수현황": market_status
