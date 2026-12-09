@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 app = FastAPI()
 
-# ★ 나만의 보유/관심 종목 리스트 (풍산 BuyPrice에 본인 매수단가 입력!)
+# ★ 나만의 보유/관심 종목 리스트 (풍산의 BuyPrice에 본인의 매수단가 숫자를 입력하세요!)
 WATCHLIST = [
     {"Code": "079550", "Name": "LIG디펜스", "Market": "KOSPI", "BuyPrice": 930000},
     {"Code": "103140", "Name": "풍산", "Market": "KOSPI", "BuyPrice": 145000},
@@ -216,7 +216,7 @@ def scan_stocks():
                     status_tag = "⚠️과열"
 
                 watchlist_results.append({
-                    "종목명": info["Name"],
+                    "종목명": w_item["Name"],
                     "현재가": f"{curr_close:,}원 ({change_pct:+}%)",
                     "보유수익현황": profit_str,
                     "스토캐스틱": f"K:{curr_k}/D:{curr_d}",
@@ -258,4 +258,12 @@ def scan_stocks():
         "기준시간": now_kst.strftime('%Y-%m-%d %H:%M'),
         "시장환경": {
             "종합판단": regime,
-            "지수현황": market_status
+
+"지수현황": market_status
+},
+"정상조회종목수": success_count,
+"발견종목수": len(scan_results),
+"뉴스검색어": search_keywords,
+"포착종목목록": scan_results,
+"내관심종목현황": watchlist_results
+}
