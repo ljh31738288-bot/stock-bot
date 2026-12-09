@@ -13,6 +13,7 @@ WATCHLIST = [
     {"Code": "103140", "Name": "풍산", "Market": "KOSPI"},
     {"Code": "079550", "Name": "LIG디펜스에어로스페이스", "Market": "KOSPI"},
     {"Code": "090360", "Name": "로보스타", "Market": "KOSDAQ"},
+    {"Code": "007660", "Name": "이수페타시스", "Market": "KOSPI"},
 ]
 
 HEADERS = {
