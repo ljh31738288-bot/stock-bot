@@ -40,6 +40,7 @@ FALLBACK_TOP_STOCKS = [
     {"Code": "058470", "Name": "리노공업", "Market": "KOSDAQ"},
 ]
 
+
 def get_top_stocks(limit=200):
     stocks = []
     half = limit // 2
@@ -72,6 +73,7 @@ def get_top_stocks(limit=200):
 
     return FALLBACK_TOP_STOCKS, "백업대표종목"
 
+
 def calc_stochastic(df):
     low_min = df["Low"].rolling(window=14).min()
     high_max = df["High"].rolling(window=14).max()
@@ -80,6 +82,7 @@ def calc_stochastic(df):
     slow_k = fast_k.rolling(window=3).mean()
     slow_d = slow_k.rolling(window=3).mean()
     return slow_k, slow_d
+
 
 def get_supply_demand(code):
     try:
@@ -108,6 +111,7 @@ def get_supply_demand(code):
             return f"순매도 ({f_tag} / {o_tag})"
     except Exception:
         return "수급조회생략"
+
 
 @app.get("/scan")
 def scan_stocks():
@@ -195,7 +199,11 @@ def scan_stocks():
 
             change_pct = round(((curr_close - prev_close) / prev_close) * 100, 2)
             ma20_gap = round(((curr_close - curr_ma20) / curr_ma20) * 100, 2)
-            vol_ratio = round((float(df["Volume"].iloc[-1]) / float(vol_ma5.iloc[-2])) * 100, 1) if df["Volume"].iloc[-2] > 0 else 0
+            vol_ratio = (
+                round((float(df["Volume"].iloc[-1]) / float(vol_ma5.iloc[-2])) * 100, 1)
+                if df["Volume"].iloc[-2] > 0
+                else 0
+            )
 
             df_weekly = df.resample("W-FRI").agg({
                 "High": "max",
@@ -251,8 +259,8 @@ def scan_stocks():
                 cond_trend = ma20_gap >= -3.0
 
                 if cond_stoch_zone and cond_momentum and cond_trend:
-                    supply_info = get_supply_demand(info["Code"])
 
+supply_info = get_supply_demand(info["Code"])
 grade = "⭐A급(주봉일치)" if weekly_aligned else "📌B급(단기반등)"
 signal_type = "골든크로스" if curr_k > curr_d else "상승전환"
 scan_results.append({
@@ -270,7 +278,11 @@ scan_results.append({
 except Exception:
 continue
 scan_results.sort(key=lambda x: x["등급"])
-search_keywords = " ".join([item["종목명"] for item in scan_results]) if scan_results else "코스피 코스닥 마감시황"
+search_keywords = (
+" ".join([item["종목명"] for item in scan_results])
+if scan_results
+else "코스피 코스닥 마감시황"
+)
 return {
 "목록출처": list_source,
 "기준시간": now_kst.strftime("%Y-%m-%d %H:%M"),
