@@ -48,64 +48,41 @@ def get_top_stocks(limit=200):
             url = f"https://naver.com{market_code}?page=1&pageSize={half}"
             res = requests.get(url, headers=HEADERS, timeout=8).json()
             for item in res.get("stocks", []):
-                stocks.append({
-                    "Code": item["itemCode"],
-                    "Name": item["stockName"],
-                    "Market": market_name,
-                })
+                stocks.append({"Code": item["itemCode"], "Name": item["stockName"], "Market": market_name})
         except Exception:
             continue
     if stocks:
         return stocks, "네이버시총상위"
-
     try:
-        df_krx = fdr.StockListing("KRX")
-        top_stocks = df_krx.sort_values(by="Amount", ascending=False).head(limit)
-        krx_rows = [
-            {"Code": str(row["Code"]).zfill(6), "Name": row["Name"], "Market": row["Market"]}
-            for _, row in top_stocks.iterrows()
-        ]
+        df_krx = fdr.StockListing("KRX").sort_values(by="Amount", ascending=False).head(limit)
+        krx_rows = [{"Code": str(r["Code"]).zfill(6), "Name": r["Name"], "Market": r["Market"]} for _, r in df_krx.iterrows()]
         if krx_rows:
             return krx_rows, "FDR_KRX"
     except Exception:
         pass
-
     return FALLBACK_TOP_STOCKS, "백업대표종목"
 
 def calc_stochastic(df):
     low_min = df["Low"].rolling(window=14).min()
     high_max = df["High"].rolling(window=14).max()
-    denom = high_max - low_min
-    fast_k = ((df["Close"] - low_min) / denom.replace(0, float("nan"))) * 100
+    fast_k = ((df["Close"] - low_min) / (high_max - low_min).replace(0, float("nan"))) * 100
     slow_k = fast_k.rolling(window=3).mean()
-    slow_d = slow_k.rolling(window=3).mean()
-    return slow_k, slow_d
+    return slow_k, slow_k.rolling(window=3).mean()
 
 def get_supply_demand(code):
     try:
         url = f"https://naver.com{code}/integration"
-        res = requests.get(url, headers=HEADERS, timeout=3).json()
-        deals = res.get("dealTrendInfos", [])[:3]
+        deals = requests.get(url, headers=HEADERS, timeout=3).json().get("dealTrendInfos", [])[:3]
         if not deals:
             return "수급데이터없음"
-
-        frgn_sum = 0
-        org_sum = 0
-        for d in deals:
-            frgn_str = str(d.get("foreignerPureBuyQuant", "0")).replace(",", "").replace("+", "")
-            org_str = str(d.get("organPureBuyQuant", "0")).replace(",", "").replace("+", "")
-            frgn_sum += int(frgn_str) if frgn_str.lstrip("-").isdigit() else 0
-            org_sum += int(org_str) if org_str.lstrip("-").isdigit() else 0
-
-        f_tag = f"외인 {'+' if frgn_sum > 0 else ''}{frgn_sum:,}주"
-        o_tag = f"기관 {'+' if org_sum > 0 else ''}{org_sum:,}주"
-
+        frgn_sum = sum(int(s) for d in deals if (s := str(d.get("foreignerPureBuyQuant", "0")).replace(",", "").replace("+", "")).lstrip("-").isdigit())
+        org_sum = sum(int(s) for d in deals if (s := str(d.get("organPureBuyQuant", "0")).replace(",", "").replace("+", "")).lstrip("-").isdigit())
+        f_tag, o_tag = f"외인 {frgn_sum:+,}주", f"기관 {org_sum:+,}주"
         if frgn_sum > 0 and org_sum > 0:
             return f"🔥쌍끌이매수 ({f_tag} / {o_tag})"
-        elif frgn_sum > 0 or org_sum > 0:
+        if frgn_sum > 0 or org_sum > 0:
             return f"👍부분매수 ({f_tag} / {o_tag})"
-        else:
-            return f"순매도 ({f_tag} / {o_tag})"
+        return f"순매도 ({f_tag} / {o_tag})"
     except Exception:
         return "수급조회생략"
 
@@ -113,174 +90,82 @@ def get_supply_demand(code):
 def scan_stocks():
     now_kst = datetime.now(ZoneInfo("Asia/Seoul"))
     rows, list_source = get_top_stocks(limit=200)
-
-    index_tickers = ["^KS11", "^KQ11"]
-    ticker_map = {}
+    ticker_map = {f"{r['Code']}{'.KS' if r['Market'] == 'KOSPI' else '.KQ'}": r for r in rows + WATCHLIST}
     watchlist_dict = {w["Code"]: w for w in WATCHLIST}
-
-    for r in rows + WATCHLIST:
-        suffix = ".KS" if r["Market"] == "KOSPI" else ".KQ"
-        ticker = f"{r['Code']}{suffix}"
-        ticker_map[ticker] = r
-
-    all_tickers = index_tickers + list(ticker_map.keys())
-
     try:
-        data = yf.download(
-            tickers=all_tickers,
-            period="6mo",
-            interval="1d",
-            threads=True,
-            progress=False,
-        )
+        data = yf.download(tickers=["^KS11", "^KQ11"] + list(ticker_map.keys()), period="6mo", interval="1d", threads=True, progress=False)
     except Exception as e:
-        return {"error": f"야후 다운로드 에러: {str(e)}"}
-
+        return {"error": f"야후 다운로드 에러: {e}"}
     if data is None or data.empty:
         return {"error": "야후 파이낸스에서 빈 데이터를 반환했습니다."}
 
-    market_status = {}
-    above_ma20_count = 0
-    for idx_code, idx_name in [("^KS11", "코스피"), ("^KQ11", "코스닥")]:
+    market_status, above_ma20 = {}, 0
+    for code, name in [("^KS11", "코스피"), ("^KQ11", "코스닥")]:
         try:
-            idx_close = data["Close"][idx_code].dropna()
-            curr_idx = float(idx_close.iloc[-1])
-            prev_idx = float(idx_close.iloc[-2])
-            idx_ma20 = float(idx_close.rolling(window=20).mean().iloc[-1])
-            idx_chg = round(((curr_idx - prev_idx) / prev_idx) * 100, 2)
-            is_above = curr_idx >= idx_ma20
-            if is_above:
-                above_ma20_count += 1
-            market_status[idx_name] = f"{curr_idx:,.2f} ({idx_chg:+}% | 20일선 {'위🟢' if is_above else '아래🔴'})"
+            s = data["Close"][code].dropna()
+            curr, prev, ma20 = float(s.iloc[-1]), float(s.iloc[-2]), float(s.rolling(20).mean().iloc[-1])
+            above_ma20 += int(curr >= ma20)
+            market_status[name] = f"{curr:,.2f} ({round((curr - prev) / prev * 100, 2):+}% | 20일선 {'위🟢' if curr >= ma20 else '아래🔴'})"
         except Exception:
-            market_status[idx_name] = "조회불가"
+            market_status[name] = "조회불가"
 
-    if above_ma20_count == 2:
-        regime = "🟢 적극공략장세 (양시장 20일선 위)"
-    elif above_ma20_count == 1:
-        regime = "🟡 선별적접근 (시장 혼조세)"
-    else:
-        regime = "🔴 보수적관망 (양시장 20일선 하회 - 비중축소 권장)"
-
-    scan_results = []
-    watchlist_results = []
-    top_codes = {r["Code"] for r in rows}
-    success_count = 0
+    regime = "🟢 적극공략장세 (양시장 20일선 위)" if above_ma20 == 2 else ("🟡 선별적접근 (시장 혼조세)" if above_ma20 == 1 else "🔴 보수적관망 (양시장 20일선 하회 - 비중축소 권장)")
+    scan_results, watchlist_results, top_codes, success_count = [], [], {r["Code"] for r in rows}, 0
 
     for ticker, info in ticker_map.items():
         try:
-            df = pd.DataFrame({
-                "High": data["High"][ticker],
-                "Low": data["Low"][ticker],
-                "Close": data["Close"][ticker],
-                "Volume": data["Volume"][ticker],
-            }).dropna()
-
+            df = pd.DataFrame({"High": data["High"][ticker], "Low": data["Low"][ticker], "Close": data["Close"][ticker], "Volume": data["Volume"][ticker]}).dropna()
             if len(df) < 30:
                 continue
-
             slow_k, slow_d = calc_stochastic(df)
-            ma20 = df["Close"].rolling(window=20).mean()
-            vol_ma5 = df["Volume"].rolling(window=5).mean()
-
+            ma20 = df["Close"].rolling(20).mean()
+            vol_ma5 = df["Volume"].rolling(5).mean()
             if pd.isna(slow_k.iloc[-1]) or pd.isna(slow_d.iloc[-1]) or pd.isna(ma20.iloc[-1]):
                 continue
+            curr_k, prev_k, curr_d = round(float(slow_k.iloc[-1]), 2), round(float(slow_k.iloc[-2]), 2), round(float(slow_d.iloc[-1]), 2)
+            curr_close, prev_close, curr_ma20 = int(float(df["Close"].iloc[-1])), int(float(df["Close"].iloc[-2])), float(ma20.iloc[-1])
+            chg_pct = round((curr_close - prev_close) / prev_close * 100, 2)
+            ma20_gap = round((curr_close - curr_ma20) / curr_ma20 * 100, 2)
+            vol_ratio = round(float(df["Volume"].iloc[-1]) / float(vol_ma5.iloc[-2]) * 100, 1) if df["Volume"].iloc[-2] > 0 else 0
 
-            curr_k = round(float(slow_k.iloc[-1]), 2)
-            prev_k = round(float(slow_k.iloc[-2]), 2)
-            curr_d = round(float(slow_d.iloc[-1]), 2)
-            curr_close = int(float(df["Close"].iloc[-1]))
-            prev_close = int(float(df["Close"].iloc[-2]))
-            curr_ma20 = float(ma20.iloc[-1])
-
-            change_pct = round(((curr_close - prev_close) / prev_close) * 100, 2)
-            ma20_gap = round(((curr_close - curr_ma20) / curr_ma20) * 100, 2)
-            vol_ratio = round((float(df["Volume"].iloc[-1]) / float(vol_ma5.iloc[-2])) * 100, 1) if df["Volume"].iloc[-2] > 0 else 0
-
-            df_weekly = df.resample("W-FRI").agg({
-                "High": "max",
-                "Low": "min",
-                "Close": "last",
-            }).dropna()
-
-            weekly_aligned = False
-            weekly_note = "주봉하락추세"
-            if len(df_weekly) >= 16:
-                w_k, w_d = calc_stochastic(df_weekly)
-                w_ma10 = df_weekly["Close"].rolling(window=10).mean()
-                if not pd.isna(w_k.iloc[-1]) and not pd.isna(w_ma10.iloc[-1]):
-                    is_above_w_ma10 = float(df_weekly["Close"].iloc[-1]) >= float(w_ma10.iloc[-1])
-                    is_w_k_up = float(w_k.iloc[-1]) > float(w_k.iloc[-2])
-                    if is_above_w_ma10 or is_w_k_up:
-                        weekly_aligned = True
-                        weekly_note = "10주선위/주봉상승"
+            df_w = df.resample("W-FRI").agg({"High": "max", "Low": "min", "Close": "last"}).dropna()
+            weekly_aligned, weekly_note = False, "주봉하락추세"
+            if len(df_w) >= 16:
+                w_k, _ = calc_stochastic(df_w)
+                w_ma10 = df_w["Close"].rolling(10).mean()
+                if not pd.isna(w_k.iloc[-1]) and not pd.isna(w_ma10.iloc[-1]) and (float(df_w["Close"].iloc[-1]) >= float(w_ma10.iloc[-1]) or float(w_k.iloc[-1]) > float(w_k.iloc[-2])):
+                    weekly_aligned, weekly_note = True, "10주선위/주봉상승"
 
             if info["Code"] in watchlist_dict:
                 w_item = watchlist_dict[info["Code"]]
-                buy_price = w_item.get("BuyPrice", 0)
-
-                profit_str = "관심종목(미보유)"
-                if buy_price > 0:
-                    profit_pct = round(((curr_close - buy_price) / buy_price) * 100, 2)
-                    if profit_pct >= 15.0:
-                        profit_str = f"💰수익 {profit_pct:+}% (매수가 {buy_price:,}원 | 익절권)"
-                    elif profit_pct <= -5.0:
-                        profit_str = f"🚨손실 {profit_pct:+}% (매수가 {buy_price:,}원 | 손절주의)"
-                    else:
-                        profit_str = f"보유 {profit_pct:+}% (매수가 {buy_price:,}원)"
-
-                status_tag = "관망"
-                if curr_k <= 30 and curr_k > curr_d:
-                    status_tag = "🔥저점반등"
-                elif curr_k >= 75:
-                    status_tag = "⚠️과열"
-
-                watchlist_results.append({
-                    "종목명": w_item["Name"],
-                    "현재가": f"{curr_close:,}원 ({change_pct:+}%)",
-                    "보유수익현황": profit_str,
-                    "스토캐스틱": f"K:{curr_k}/D:{curr_d}",
-                    "20일선이격": f"{ma20_gap:+}%",
-                    "상태": status_tag,
-                })
+                bp = w_item.get("BuyPrice", 0)
+                if bp > 0:
+                    pp = round((curr_close - bp) / bp * 100, 2)
+                    profit_str = f"💰수익 {pp:+}% (매수가 {bp:,}원 | 익절권)" if pp >= 15 else (f"🚨손실 {pp:+}% (매수가 {bp:,}원 | 손절주의)" if pp <= -5 else f"보유 {pp:+}% (매수가 {bp:,}원)")
+                else:
+                    profit_str = "관심종목(미보유)"
+                tag = "🔥저점반등" if (curr_k <= 30 and curr_k > curr_d) else ("⚠️과열" if curr_k >= 75 else "관망")
+                watchlist_results.append({"종목명": w_item["Name"], "현재가": f"{curr_close:,}원 ({chg_pct:+}%)", "보유수익현황": profit_str, "스토캐스틱": f"K:{curr_k}/D:{curr_d}", "20일선이격": f"{ma20_gap:+}%", "상태": tag})
 
             if info["Code"] in top_codes:
                 success_count += 1
-                cond_stoch_zone = 20 <= curr_k <= 35
-                cond_momentum = (curr_k > curr_d) or (curr_k > prev_k)
-                cond_trend = ma20_gap >= -3.0
+                if 20 <= curr_k <= 35 and (curr_k > curr_d or curr_k > prev_k) and ma20_gap >= -3.0:
+                    scan_results.append({
+                        "등급": "⭐A급(주봉일치)" if weekly_aligned else "📌B급(단기반등)",
+                        "종목명": info["Name"], "종목코드": info["Code"], "시장": info["Market"],
+                        "현재가": f"{curr_close:,}원 ({chg_pct:+}%)",
+                        "스토캐스틱": f"K:{curr_k} / D:{curr_d} ({'골든크로스' if curr_k > curr_d else '상승전환'})",
+                        "주봉상태": weekly_note, "20일선이격": f"{ma20_gap:+}%",
+                        "거래량비율": f"{vol_ratio}%", "최근3일수급": get_supply_demand(info["Code"]),
+                    })
+        except Exception:
+            continue
 
-                if cond_stoch_zone and cond_momentum and cond_trend:
-                    supply_info = get_supply_demand(info["Code"])
-
-grade = "⭐A급(주봉일치)" if weekly_aligned else "📌B급(단기반등)"
-signal_type = "골든크로스" if curr_k > curr_d else "상승전환"
-scan_results.append({
-"등급": grade,
-"종목명": info["Name"],
-"종목코드": info["Code"],
-"시장": info["Market"],
-"현재가": f"{curr_close:,}원 ({change_pct:+}%)",
-"스토캐스틱": f"K:{curr_k} / D:{curr_d} ({signal_type})",
-"주봉상태": weekly_note,
-"20일선이격": f"{ma20_gap:+}%",
-"거래량비율": f"{vol_ratio}%",
-"최근3일수급": supply_info,
-})
-except Exception:
-continue
-scan_results.sort(key=lambda x: x["등급"])
-search_keywords = " ".join([item["종목명"] for item in scan_results]) if scan_results else "코스피 코스닥 마감시황"
-return {
-"기준시간": now_kst.strftime("%Y-%m-%d %H:%M"),
-"목록출처": list_source,
-"시장환경": {
-"종합판단": regime,
-"지수현황": market_status,
-},
-"정상조회종목수": success_count,
-"발견종목수": len(scan_results),
-"뉴스검색어": search_keywords,
-"포착종목목록": scan_results,
-"내관심종목현황": watchlist_results,
-}
+    scan_results.sort(key=lambda x: x["등급"])
+    return {
+        "기준시간": now_kst.strftime("%Y-%m-%d %H:%M"), "목록출처": list_source,
+        "시장환경": {"종합판단": regime, "지수현황": market_status},
+        "정상조회종목수": success_count, "발견종목수": len(scan_results),
+        "뉴스검색어": " ".join(x["종목명"] for x in scan_results) or "코스피 코스닥 마감시황",
+        "포착종목목록": scan_results, "내관심종목현황": watchlist_results,
+    }
