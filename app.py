@@ -20,13 +20,34 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 }
 
+FALLBACK_TOP_STOCKS = [
+    {"Code": "005930", "Name": "삼성전자", "Market": "KOSPI"},
+    {"Code": "000660", "Name": "SK하이닉스", "Market": "KOSPI"},
+    {"Code": "373220", "Name": "LG에너지솔루션", "Market": "KOSPI"},
+    {"Code": "207940", "Name": "삼성바이오로직스", "Market": "KOSPI"},
+    {"Code": "005380", "Name": "현대차", "Market": "KOSPI"},
+    {"Code": "000270", "Name": "기아", "Market": "KOSPI"},
+    {"Code": "068270", "Name": "셀트리온", "Market": "KOSPI"},
+    {"Code": "105560", "Name": "KB금융", "Market": "KOSPI"},
+    {"Code": "035420", "Name": "NAVER", "Market": "KOSPI"},
+    {"Code": "012450", "Name": "한화에어로스페이스", "Market": "KOSPI"},
+    {"Code": "042660", "Name": "한화오션", "Market": "KOSPI"},
+    {"Code": "329180", "Name": "HD현대중공업", "Market": "KOSPI"},
+    {"Code": "247540", "Name": "에코프로비엠", "Market": "KOSDAQ"},
+    {"Code": "086520", "Name": "에코프로", "Market": "KOSDAQ"},
+    {"Code": "196170", "Name": "알테오젠", "Market": "KOSDAQ"},
+    {"Code": "028300", "Name": "HLB", "Market": "KOSDAQ"},
+    {"Code": "277810", "Name": "레인보우로보틱스", "Market": "KOSDAQ"},
+    {"Code": "058470", "Name": "리노공업", "Market": "KOSDAQ"},
+]
+
 def get_top_stocks(limit=200):
     stocks = []
     half = limit // 2
     for market_code, market_name in [("KOSPI", "KOSPI"), ("KOSDAQ", "KOSDAQ")]:
         try:
             url = f"https://naver.com{market_code}?page=1&pageSize={half}"
-            res = requests.get(url, headers=HEADERS, timeout=5).json()
+            res = requests.get(url, headers=HEADERS, timeout=8).json()
             for item in res.get('stocks', []):
                 stocks.append({
                     "Code": item['itemCode'],
@@ -36,62 +57,21 @@ def get_top_stocks(limit=200):
         except Exception:
             continue
     if stocks:
-        return stocks
+        return stocks, "네이버시총상위"
 
     try:
         df_krx = fdr.StockListing('KRX')
         top_stocks = df_krx.sort_values(by='Amount', ascending=False).head(limit)
-        return [
+        krx_rows = [
             {"Code": str(row['Code']).zfill(6), "Name": row['Name'], "Market": row['Market']}
             for _, row in top_stocks.iterrows()
         ]
+        if krx_rows:
+            return krx_rows, "FDR_KRX"
     except Exception:
-        return []
+        pass
 
-def calc_stochastic(df):
-    low_min = df['Low'].rolling(window=14).min()
-    high_max = df['High'].rolling(window=14).max()
-    denom = high_max - low_min
-    fast_k = ((df['Close'] - low_min) / denom.replace(0, float('nan'))) * 100
-    slow_k = fast_k.rolling(window=3).mean()
-    slow_d = slow_k.rolling(window=3).mean()
-    return slow_k, slow_d
-
-def get_supply_demand(code):
-    try:
-        url = f"https://naver.com{code}/integration"
-        res = requests.get(url, headers=HEADERS, timeout=3).json()
-        deals = res.get("dealTrendInfos", [])[:3]
-        if not deals:
-            return "수급데이터없음"
-        
-        frgn_sum = 0
-        org_sum = 0
-        for d in deals:
-            frgn_str = str(d.get("foreignerPureBuyQuant", "0")).replace(",", "").replace("+", "")
-            org_str = str(d.get("organPureBuyQuant", "0")).replace(",", "").replace("+", "")
-            frgn_sum += int(frgn_str) if frgn_str.lstrip("-").isdigit() else 0
-            org_sum += int(org_str) if org_str.lstrip("-").isdigit() else 0
-
-        f_tag = f"외인 {'+' if frgn_sum > 0 else ''}{frgn_sum:,}주"
-        o_tag = f"기관 {'+' if org_sum > 0 else ''}{org_sum:,}주"
-        
-        if frgn_sum > 0 and org_sum > 0:
-            return f"🔥쌍끌이매수 ({f_tag} / {o_tag})"
-        elif frgn_sum > 0 or org_sum > 0:
-            return f"👍부분매수 ({f_tag} / {o_tag})"
-        else:
-            return f"순매도 ({f_tag} / {o_tag})"
-    except Exception:
-        return "수급조회생략"
-
-@app.get("/scan")
-def scan_stocks():
-    now_kst = datetime.now(ZoneInfo("Asia/Seoul"))
-    rows = get_top_stocks(limit=200)
-    
-    if not rows:
-        return {"error": "종목 리스트를 불러오지 못했습니다."}
+    return FALLBACK_TOP_STOCKS, "백업대표종목"
 
     index_tickers = ["^KS11", "^KQ11"]
     ticker_map = {}
